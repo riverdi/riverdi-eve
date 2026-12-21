@@ -14,8 +14,10 @@ int main(int argc, char *argv[])
   /* Init HW Hal */
   App_Common_Init(&host);
 
-  /* Screen Calibration*/
-  //App_Calibrate_Screen(&host);
+  #ifdef APP_CALIBRATE_SCREEN
+  /* Screen Calibration (enabled with 'make CALIBRATE=1') */
+  App_Calibrate_Screen(&host);
+#endif
 
   /* Show Bridgetek logo */
   App_Show_Logo(&host);

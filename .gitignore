@@ -5,3 +5,5 @@ riverdi-demo
 *.map
 *.o
 tags
+build/*
+compile_flags.txt

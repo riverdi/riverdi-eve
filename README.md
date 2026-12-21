@@ -18,14 +18,14 @@ The library contains support for the most popular hardware/software platforms li
 
 Library supports instructions in a similar format to the [*FT80x and FT81x Series Programmers Guides*](https://brtchip.com/wp-content/uploads/Support/Documentation/Programming_Guides/ICs/EVE/FT81X_Series_Programmer_Guide.pdf), [*BT81X Series Programming Guide*](https://brtchip.com/wp-content/uploads/2022/12/BRT_AN_033_BT81X-Series-Programming-Guide.pdf) and the [*EVE Screen Editor*](https://brtchip.com/ese-2/).
 
-__Note:__ *this repository contains library code fully integrated with example app (and Makefile files for various platform) - if you need only library, please check [*riverdi-eve-lib*](https://github.com/riverdi/riverdi-eve-lib) repository and examples of library integration for such platforms like: [*RP2040*](https://github.com/riverdi/riverdi-eve-demo-rp2040), [*ESP32*](https://github.com/riverdi/riverdi-eve-demo-esp32) or [*Raspberry Pi*](https://github.com/riverdi/riverdi-eve-demo-rpi)*
+__Note:__ *this repository contains library code fully integrated with example app (and a Makefile for various platforms) - if you need only library, please check [*riverdi-eve-lib*](https://github.com/riverdi/riverdi-eve-lib) repository and examples of library integration for such platforms like: [*RP2040*](https://github.com/riverdi/riverdi-eve-demo-rp2040), [*ESP32*](https://github.com/riverdi/riverdi-eve-demo-esp32) or [*Raspberry Pi*](https://github.com/riverdi/riverdi-eve-demo-rpi)*
 
 LIBRARY ARCHITECTURE
 --------------------
 
 #### Example App
 
-The *riverdi-demo.c* file can be edited to produce the final application, calling the functions from the underlying layers.
+The *riverdi-demo.c* file can be edited to produce the final application, calling the functions from the underlying layers. Build it with `CALIBRATE=1` to run the touch screen calibration before the demo starts.
 
 #### API Layer
 
@@ -44,31 +44,72 @@ If porting the provided code to another type of hardware/software platform, the 
 COMPILING LIBRARY
 -----------------
 
-The *riverdi-eve* project uses a standard Makefile and GNU make to build and customize the source files for all supported platforms.
+The *riverdi-eve* project uses a single Makefile and GNU make to build the source files for all supported platforms. The build is configured from the command line, so there is no need to edit the Makefile:
 
-__Note:__ *before compilation edit Makefile.linux file to choose Embedded Video Engine series (-DEVE_1, -DEVE_2 or -DEVE_3 flags), choose type and size of connected TFT module (choose predefined macros for Riverdi EVE modules or edit timings manually in modules.h file for custom displays) or to adjust compilation settings.*
+```
+make PLATFORM=<platform> MODULE=<module> [EVE=<n>] [OSC=<osc>] [CALIBRATE=1] [target]
+```
+
+| Option | Values | Default |
+|---|---|---|
+| `PLATFORM` | `rpi`, `stm32f0` (*Riverdi Revelation Board*), `stm32f4` (*Riverdi STM32 Evaluation Board*), `win32` (FT232H) | required |
+| `MODULE` | Riverdi display module, see the table below | required |
+| `EVE` | `1`, `2`, `3`, `4` - Embedded Video Engine series | `4` |
+| `OSC` | `external`, `internal` - EVE 4 clock source | `external` |
+| `CALIBRATE` | `1` runs touch screen calibration at start-up | `0` |
+| `OPT` | optimisation flags | `-Os` for STM32, none otherwise |
+| `PREFIX` | toolchain prefix | `arm-none-eabi-` for STM32, none otherwise |
+| `ST_FLASH` | stlink flashing tool | `st-flash` |
+
+EVE series and their graphics controllers:
+
+| `EVE` | Controllers |
+|---|---|
+| `1` | FT800, FT801 |
+| `2` | FT810, FT811, FT812, FT813 |
+| `3` | BT815, BT816 |
+| `4` | BT817, BT817Q, BT818 |
+
+Supported `EVE` / `MODULE` combinations:
+
+| `MODULE` | EVE 1 | EVE 2 | EVE 3 | EVE 4 |
+|---|:---:|:---:|:---:|:---:|
+| `NTP_35`, `RTP_35`, `CTP_35` | x | | x | |
+| `NTP_43`, `RTP_43`, `CTP_43` | x | | x | |
+| `NTP_50`, `RTP_50`, `CTP_50` | | x | x | |
+| `NTP_70`, `RTP_70`, `CTP_70` | | x | x | |
+| `IPS_35`, `IPS_43`, `IPS_50`, `IPS_70`, `IPS_101` | | | | x |
+
+For a custom display, edit its timings in the *riverdi_modules/modules.h* file.
+
+The available targets are `all` (default), `clean` and, for STM32 only, `flash`, `erase` and `debug`. Build output goes to the *build/&lt;platform&gt;/* directory, and changing any option rebuilds the project automatically. Run `make help` for the full list of options.
+
+__Note:__ *choose the `PLATFORM` that matches your board. A firmware built for the wrong STM32 family flashes without errors, but does not run.*
 
 #### Raspberry Pi / Linux SBCs
 
-1. Clone the repository (if you haven't done so already):
+1. Install the [*bcm2835 library*](https://www.airspayce.com/mikem/bcm2835/), which the Raspberry Pi platform uses for SPI and GPIO.
+2. Clone the repository (if you haven't done so already):
 ```
 git clone https://github.com/riverdi/riverdi-eve.git
 ```
-2. Change directory to the repository folder:
+3. Change directory to the repository folder:
 ```
 cd riverdi-eve
 ```
-3. Build *riverdi-eve* project:
+4. Build *riverdi-eve* project, for example for a 10.1" IPS display:
 ```
-make -f Makefile.linux
+make PLATFORM=rpi MODULE=IPS_101
 ```
+The application is built as *build/rpi/riverdi-demo*.
 
 #### Windows
 
-For Windows OS, *riverdi-eve* project can be easily compiled under *MinGW* (minimalist development environment for native Microsoft Windows applications). Please visit official [*MinGW project website*](http://www.mingw.org/) for detailed tutorials:
+For Windows OS, *riverdi-eve* project can be easily compiled under *MinGW* (minimalist development environment for native Microsoft Windows applications). Please visit official [*MinGW project website*](http://www.mingw.org/) for detailed tutorials. Build the project from an MSYS shell:
 ```
-make -f Makefile.win32
+make PLATFORM=win32 MODULE=IPS_101
 ```
+The application is built as *build/win32/riverdi-demo.exe*.
 
 #### STM32 (cross-compilation under GNU/Linux OS)
 
@@ -76,9 +117,9 @@ make -f Makefile.win32
 ```
 sudo apt-get install gcc-arm-none-eabi binutils-arm-none-eabi
 ```
-2. You also might want to install some other debuggers or dedicated software for your programmer (for example *stlink*):
+2. To flash your device with `make flash`, install the *stlink* tools:
 ```
-sudo apt-get install openocd gdb-arm-none-eabi
+sudo apt-get install stlink-tools
 ```
 3. Clone the repository:
 ```
@@ -88,14 +129,16 @@ git clone https://github.com/riverdi/riverdi-eve.git
 ```
 cd riverdi-eve
 ```
-5. Build *riverdi-eve* project:
+5. Build *riverdi-eve* project, for example for the *Riverdi STM32 Evaluation Board* with a 4.3" IPS display:
 ```
-make -f Makefile.stm32f4
+make PLATFORM=stm32f4 MODULE=IPS_43
 ```
 6. Flash your device:
 ```
-make -f Makefile.stm32f4 flash
+make PLATFORM=stm32f4 MODULE=IPS_43 flash
 ```
+
+The firmware is built as *build/&lt;platform&gt;/riverdi-demo.elf*, *.hex* and *.bin*. For the *Riverdi Revelation Board*, use `PLATFORM=stm32f0` instead.
 
 #### STM32 (cross-compilation under Windows and SW4STM32 IDE)
 
@@ -107,7 +150,7 @@ git clone https://github.com/riverdi/riverdi-eve.git
 ```
 File -> New -> Other -> C/C++ -> Makefile Project with Existing Code
 ```
-3. Rename *Makefile.stm32f4* file to *Makefile* (alternatively, replace defult build command *make* with *make -f Makefile.stm32f4* in *Project Properties*)
+3. In *Project Properties*, replace the default build command *make* with the command for your board and display, for example *make PLATFORM=stm32f4 MODULE=IPS_43*
 
 4. Now you can build project by choosing:
 ```
