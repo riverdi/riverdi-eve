@@ -1,0 +1,71 @@
+{
+  "generator": "tools/test_images.py",
+  "version": 1,
+  "folder": 0,
+  "source": "image0.png",
+  "source_sha256": "077f98cff79eed653131d56c466c9c937e556d24d6452281661311a666fed333",
+  "source_size": [
+    1280,
+    720
+  ],
+  "fit": "fill the display, centre crop",
+  "max_bytes": 4096,
+  "pillow": "12.1.1",
+  "images": [
+    {
+      "display": "320x240",
+      "scale": 8,
+      "width": 40,
+      "height": 30,
+      "file": "320x240.inc",
+      "bytes": 2400,
+      "preview": "320x240.png",
+      "astc_8x8_bytes": 19200,
+      "astc_8x8_crc32": "2364CE86"
+    },
+    {
+      "display": "480x272",
+      "scale": 8,
+      "width": 60,
+      "height": 34,
+      "file": "480x272.inc",
+      "bytes": 4080,
+      "preview": "480x272.png",
+      "astc_8x8_bytes": 32640,
+      "astc_8x8_crc32": "DE56883A"
+    },
+    {
+      "display": "800x480",
+      "scale": 16,
+      "width": 50,
+      "height": 30,
+      "file": "800x480.inc",
+      "bytes": 3000,
+      "preview": "800x480.png",
+      "astc_8x8_bytes": 96000,
+      "astc_8x8_crc32": "D913508B"
+    },
+    {
+      "display": "1024x600",
+      "scale": 24,
+      "width": 43,
+      "height": 25,
+      "file": "1024x600.inc",
+      "bytes": 2150,
+      "preview": "1024x600.png",
+      "astc_8x8_bytes": 154800,
+      "astc_8x8_crc32": "F3E41766"
+    },
+    {
+      "display": "1280x800",
+      "scale": 24,
+      "width": 54,
+      "height": 34,
+      "file": "1280x800.inc",
+      "bytes": 3672,
+      "preview": "1280x800.png",
+      "astc_8x8_bytes": 264384,
+      "astc_8x8_crc32": "63DD92A7"
+    }
+  ]
+}
