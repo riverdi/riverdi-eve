@@ -25,6 +25,13 @@
  * AND SUBSEQUENT WHQL RE-CERTIFICATION AS A RESULT OF MAKING THESE CHANGES.
  */
 
+/* Everything this header needs (stdint.h, modules.h, the platform's types)
+   comes from platform.h, which includes this header in a fixed order with
+   the other EVE headers. Including it before the guard keeps that order when
+   this header is read on its own, as an editor does; in a build platform.h
+   is already included, so this does nothing. */
+#include "platform.h"
+
 #ifndef _COPRO_CMDS_H_
 #define _COPRO_CMDS_H_
 

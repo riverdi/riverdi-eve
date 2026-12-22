@@ -8,6 +8,8 @@
 #ifndef _APP_FLASH_TEST_H_
 #define _APP_FLASH_TEST_H_
 
+#include "platform.h"
+
 /*
  * Runs the image test and the full flash test. Returns when both passed;
  * on any failure it shows a FAILURE screen and stops until reset.

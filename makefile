@@ -113,6 +113,8 @@ else ifeq ($(PLATFORM),stm32f0)
   SRC     += host_layer/stm32f0/hal/src/stm32f0xx_hal_spi.c
   SRC     += host_layer/stm32f0/platform.c
 
+  SRC     += ft800.c
+
   STARTUP  = host_layer/stm32f0/startup/startup_stm32.s
   LINKER_SCRIPT = host_layer/stm32f0/linker/LinkerScript.ld
 
@@ -122,6 +124,7 @@ else ifeq ($(PLATFORM),stm32f0)
   INCDIRS += host_layer/stm32f0/cmsis/device
   INCDIRS += host_layer/stm32f0/hal/inc
   INCDIRS += host_layer/stm32f0/hal/legacy
+
 
   COMMONFLAGS = -mcpu=cortex-m0 -mthumb -mfloat-abi=soft
   TARGET   = $(BUILD_DIR)/$(PROJECT).elf
@@ -326,13 +329,29 @@ endif
 CONFIG_STAMP = $(BUILD_DIR)/config.stamp
 CONFIG       = $(strip $(CC) $(CPFLAGS) $(INCDIR) | $(LDFLAGS))
 
-# Flags for the clangd language server (editor highlighting and navigation),
-# matching the last build. clangd reads compile_flags.txt from the project root.
+# Flags for the clangd language server (editor highlighting and navigation).
+# clangd reads the compile_flags.txt nearest to a file: the one in the
+# project root, matching the last build, serves the shared code, and each
+# platform's folder in host_layer/ has its own, so that every platform's files
+# are read with that platform's flags. The current platform's is kept up to
+# date; the others are made by running make for that platform, when missing
+# or older than this makefile.
 CLANGD_FLAGS = compile_flags.txt
 
 ifneq ($(IS_STM32),)
   CLANGD_TARGET = --target=arm-none-eabi
 endif
+ifeq ($(PLATFORM),win32)
+  CLANGD_TARGET = --target=x86_64-w64-mingw32
+  # the C library headers only from a MinGW compiler, not the host's
+  CLANGD_CC_MATCH = mingw
+endif
+
+PLATFORM_DIR_rpi     = host_layer/raspberry_pi
+PLATFORM_DIR_stm32f0 = host_layer/stm32f0
+PLATFORM_DIR_stm32f4 = host_layer/stm32f4
+PLATFORM_DIR_win32   = host_layer/ft232h_mingw
+CLANGD_HOST_FLAGS    = $(foreach p,$(PLATFORMS),$(PLATFORM_DIR_$(p))/$(CLANGD_FLAGS))
 
 #
 # Makefile Rules
@@ -421,7 +440,8 @@ $(FT_HEADER): FORCE
 # clangd skips whichever of the two does not exist.
 $(BUILD_DIR)/$(CLANGD_FLAGS): $(CONFIG_STAMP)
 	@printf '%s\n' $(CLANGD_TARGET) $(COMMONFLAGS) $(DEFS) $(INCDIR) > $@
-	@$(CC) -xc -E -v /dev/null 2>&1 | sed -n '/^#include <\.\.\.>/,/^End of search/s/^ //p' | \
+	@[ -z '$(CLANGD_CC_MATCH)' ] || $(CC) -dumpmachine 2>/dev/null | grep -q '$(CLANGD_CC_MATCH)' || exit 0; \
+	$(CC) -xc -E -v /dev/null 2>&1 | sed -n '/^#include <\.\.\.>/,/^End of search/s/^ //p' | \
 	while read -r dir; do \
 	  dir=`realpath "$$dir"`; \
 	  case "$$dir" in */lib/gcc/*) continue ;; esac; \
@@ -437,11 +457,29 @@ ifneq ($(SRC_FLASH_TEST),)
 $(CLANGD_FLAGS): $(FT_HEADER)
 endif
 
+ifneq ($(PLATFORM),)
+$(CLANGD_FLAGS): $(CLANGD_HOST_FLAGS)
+
+# This platform's: the same flags, with relative paths made relative to
+# host_layer/<folder>/
+$(PLATFORM_DIR_$(PLATFORM))/$(CLANGD_FLAGS): $(BUILD_DIR)/$(CLANGD_FLAGS) FORCE
+	@sed 's|^-I\([^/]\)|-I../../\1|' $< | cmp -s - $@ || \
+	{ sed 's|^-I\([^/]\)|-I../../\1|' $< > $@; echo "Updated $@ for clangd ($(PLATFORM))"; }
+
+# The other platforms': made by make for that platform, with the same module
+define CLANGD_OTHER_PLATFORM
+$(PLATFORM_DIR_$(1))/$(CLANGD_FLAGS): makefile
+	@$(MAKE) --no-print-directory PLATFORM=$(1) MODULE=$(MODULE) EVE=$(EVE) OSC=$(OSC) \
+	  CALIBRATE=0 FLASH_TEST=0 $$@ || echo "No clangd flags for $(1), see above"
+endef
+$(foreach p,$(filter-out $(PLATFORM),$(PLATFORMS)),$(eval $(call CLANGD_OTHER_PLATFORM,$(p))))
+endif
+
 clean:
 ifneq ($(PLATFORM),)
 	-rm -rf $(BUILD_DIR)
 else
-	-rm -rf build $(CLANGD_FLAGS)
+	-rm -rf build $(CLANGD_FLAGS) $(CLANGD_HOST_FLAGS)
 endif
 
 help:
@@ -486,7 +524,7 @@ help:
 	@echo 'Targets:'
 	@echo '  all        build into build/<platform>/ and update compile_flags.txt  (default)'
 	@echo '  compile_flags.txt'
-	@echo '             only update the clangd flags, without building'
+	@echo '             only update the clangd flags (here and in host_layer/*/), without building'
 	@echo '  clean      remove build/<platform>/, or build/ and compile_flags.txt without PLATFORM'
 	@echo '  flash      write the firmware with st-flash  (stm32 only)'
 	@echo '  erase      erase the flash with st-flash  (stm32 only)'

@@ -3,6 +3,7 @@
 #ifdef APP_FLASH_TEST
 #include "App_Flash_Test.h"
 #endif
+#include "ft800.h"
 
 /* global used for buffer optimization */
 Gpu_Hal_Context_t host, *phost;
@@ -12,10 +13,17 @@ static void SAMAPP_GPU_Ball_Stencil();
 /* main */
 int main(int argc, char *argv[])
 {
-  phost = &host;
-
   /* Init HW Hal */
   App_Common_Init(&host);
+  
+  ft800init();
+  while(1)
+  {
+
+  }
+  return 0;
+  phost = &host;
+
 
   #ifdef APP_CALIBRATE_SCREEN
   /* Screen Calibration (enabled with 'make CALIBRATE=1') */

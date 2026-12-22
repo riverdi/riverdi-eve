@@ -29,6 +29,8 @@ Revision History:
 #ifndef _APP_COMMON_H_
 #define _APP_COMMON_H_
 
+#include "platform.h"
+
 #if defined(FT80X_ENABLE)
     #define RAM_G_END_ADDR 0x40000 //General purpose graphics RAM 256 kB
 #elif defined(FT81X_ENABLE)

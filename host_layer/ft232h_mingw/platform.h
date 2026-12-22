@@ -16,7 +16,7 @@
 
 /* D2xx and SPI from BRIDGETEK inclusions */
 #include "ftd2xx.h"
-#include "LibMPSSE_spi.h"
+#include "libMPSSE_spi.h"
 
 #define LIBMPSSE_MAX_RD_BYTES_PER_CALL_IN_SINGLE_CH    65535
 #define LIBMPSSE_MAX_WR_BYTES_PER_CALL_IN_SINGLE_CH    65535
