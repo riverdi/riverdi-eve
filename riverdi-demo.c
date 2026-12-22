@@ -1,5 +1,8 @@
 #include "platform.h"
 #include "App_Common.h"
+#ifdef APP_FLASH_TEST
+#include "App_Flash_Test.h"
+#endif
 
 /* global used for buffer optimization */
 Gpu_Hal_Context_t host, *phost;
@@ -21,6 +24,11 @@ int main(int argc, char *argv[])
 
   /* Show Bridgetek logo */
   App_Show_Logo(&host);
+
+#ifdef APP_FLASH_TEST
+  /* Flash test (enabled with 'make FLASH_TEST=<level>'); stops on any failure */
+  App_Flash_Test(&host);
+#endif
 
   /* Main application - endless loop */
   SAMAPP_GPU_Ball_Stencil();

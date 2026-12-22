@@ -47,7 +47,7 @@ COMPILING LIBRARY
 The *riverdi-eve* project uses a single Makefile and GNU make to build the source files for all supported platforms. The build is configured from the command line, so there is no need to edit the Makefile:
 
 ```
-make PLATFORM=<platform> MODULE=<module> [EVE=<n>] [OSC=<osc>] [CALIBRATE=1] [target]
+make PLATFORM=<platform> MODULE=<module> [EVE=<n>] [OSC=<osc>] [CALIBRATE=1] [FLASH_TEST=<level>] [target]
 ```
 
 | Option | Values | Default |
@@ -57,6 +57,7 @@ make PLATFORM=<platform> MODULE=<module> [EVE=<n>] [OSC=<osc>] [CALIBRATE=1] [ta
 | `EVE` | `1`, `2`, `3`, `4` - Embedded Video Engine series | `4` |
 | `OSC` | `external`, `internal` - EVE 4 clock source | `external` |
 | `CALIBRATE` | `1` runs touch screen calibration at start-up | `0` |
+| `FLASH_TEST` | `RANDOM`, `FULL`, `FULL_AND_BOOT` - tests the flash of a BT81x (`EVE` `3` or `4`) before the demo, see [Flash test](#flash-test) | `0` (off) |
 | `OPT` | optimisation flags | `-Os` for STM32, none otherwise |
 | `PREFIX` | toolchain prefix | `arm-none-eabi-` for STM32, none otherwise |
 | `ST_FLASH` | stlink flashing tool | `st-flash` |
@@ -156,6 +157,39 @@ File -> New -> Other -> C/C++ -> Makefile Project with Existing Code
 ```
 Project -> Build All [Ctrl+B]
 ```
+
+FLASH TEST
+----------
+
+Built with `FLASH_TEST=<level>`, the firmware tests the SPI flash attached to the BT81x (EVE 3 and EVE 4) once, after the logo and before the demo. It needs no debugger or PC:
+
+1. It detects the flash and shows its JEDEC ID and size, and tries full-speed mode. A missing or foreign flash driver only means the test runs in basic mode; a damaged driver (`CMD_FLASHFAST` error 0xE003) or a failed full-speed test (0xE005, usually wiring) is a failure.
+2. **Image test:** each image in *test_images/* for the display's size is written to the flash, read back and compared, then shown full-screen for 3 seconds (touch to skip). With Bridgetek's flash driver (BLOB) in sector 0 the flash runs in full-speed mode and the image is drawn straight from the flash; otherwise it is drawn from a copy in RAM_G, as its caption says.
+3. **Flash test:** sectors are written with random data (different on every boot), then each 4 KB sector is read back and checked, with a progress bar. How much is tested depends on the level:
+
+   | Level | Sectors tested | Sector 0 (boot sector, Bridgetek's flash driver) |
+   |---|---|---|
+   | `RANDOM` | 5%: one picked at random in every 20, spread over the whole chip; a quick check (well under a minute on a 16 MB chip) | left alone |
+   | `FULL` | all of them; several minutes on a 32 MB chip | left alone |
+   | `FULL_AND_BOOT` | all of them, after erasing and blank-checking the whole chip | backed up, tested and restored (also after a failure, if its backup in RAM_G survived); while it is erased the display warns not to power off |
+
+   Without full-speed mode (and always with `FULL_AND_BOOT`), only the first 16 MB of a larger chip is tested, because basic mode may not reach past 16 MB; the summary says so.
+
+When everything passes, a summary is shown for 5 seconds before the demo starts. Any failure stops on a red *FAILURE* screen with the reason, for example *Failed flash integrity test at sector #n*, until reset.
+
+For example, for the *Riverdi Revelation Board* with a 4.3" IPS display:
+```
+make PLATFORM=stm32f0 MODULE=IPS_43 FLASH_TEST=RANDOM flash
+```
+
+#### Test images
+
+The images are made with *tools/test_images.py* (needs Python 3 and Pillow: `sudo apt install python3-pil`) from *.png* and *.jpg* files, or folders of them:
+```
+tools/test_images.py set image0.png image1.png    # replace all test images
+tools/test_images.py add photos/                  # add more
+```
+Each image goes into a numbered folder, *test_images/&lt;n&gt;/*, with one version per display size. It is cropped to fill the screen and shrunk so that it fits the firmware (about 4 KB per image); the firmware enlarges it again by repeating pixels, so the display shows a mosaic. The *.png* next to each *.inc* file shows how it looks. Two images fit next to the test on the *Riverdi Revelation Board* (`stm32f0`, 32 KB of flash); more images make the link fail with "region ROM overflowed". Run `tools/test_images.py --help` for the options, such as `--dry-run`.
 
 GETTING HELP
 ------------
