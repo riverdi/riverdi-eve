@@ -16,9 +16,12 @@
  *      in every 20, never sector 0; all are written, then all verified.
  *    FULL: every sector but sector 0, which holds Bridgetek's flash driver
  *      (the BLOB).
- *    FULL_AND_BOOT (APP_FLASH_TEST_SECTOR0): sector 0 too: it is backed up in
- *      RAM_G, the whole chip is erased, checked blank, filled and verified,
- *      and sector 0 is restored at the end.
+ *    FULL_AND_BOOT (APP_FLASH_TEST_SECTOR0): FULL, then sector 0 as well, in
+ *      basic mode: it is backed up in RAM_G, written and verified, then
+ *      restored and checked, as is that the flash driver still starts. It all
+ *      goes sector by sector with CMD_FLASHUPDATE, not CMD_FLASHERASE: some
+ *      chips (such as Micron's MT25QL512) ignore the chip erase command that
+ *      CMD_FLASHERASE sends.
  *
  * Any failure stops on a red FAILURE screen, with the reason, until reset.
  *
@@ -74,7 +77,6 @@
 #define FT_RAM_S        0x00000UL   /* data to write */
 #define FT_RAM_E        0x10000UL   /* expected data, regenerated to verify */
 #define FT_RAM_R        0x20000UL   /* data read back from flash */
-#define FT_RAM_FF       0x30000UL   /* one erased sector (all 0xFF) */
 #define FT_RAM_BK       0x31000UL   /* backup of sector 0 */
 #define FT_RAM_BK2      0x32000UL   /* second read of sector 0 */
 #define FT_RAM_MISC     0x33000UL   /* JEDEC ID, seed */
@@ -94,7 +96,7 @@
 
 /* failure reasons */
 enum {
-  FT_E_DETECT, FT_E_FAST, FT_E_IMAGE, FT_E_ERASE, FT_E_WRITE, FT_E_READ,
+  FT_E_DETECT, FT_E_FAST, FT_E_IMAGE, FT_E_WRITE, FT_E_READ,
   FT_E_VERIFY, FT_E_RESTORE, FT_E_DISPLAY, FT_E_EVE
 };
 
@@ -102,7 +104,6 @@ static const char *const ft_reason[] = {
   "Failed to detect flash",
   "Failed to switch the flash mode",
   "Failed image test",
-  "Failed to erase flash",
   "Failed to write to flash",
   "Failed to read from flash",
   "Failed flash integrity test",
@@ -146,6 +147,7 @@ static uint8_t  ft_full;            /* flash in full-speed mode */
 static uint8_t  ft_failing;         /* on the way to the FAILURE screen */
 
 static uint32_t ft_bad, ft_bad_first;            /* bad sectors */
+static uint32_t ft_limit;           /* end of the tested range */
 static uint32_t ft_t_write, ft_t_verify;
 static uint32_t ft_gaddr, ft_gstate;             /* random data generator */
 
@@ -154,9 +156,8 @@ static uint32_t ft_note_val;        /* number for a %X in ft_note */
 static char ft_errtext[64];         /* coprocessor fault report */
 
 #ifdef APP_FLASH_TEST_SECTOR0
-static uint8_t  ft_warn;            /* sector 0 erased and not restored yet */
-static uint8_t  ft_erased;          /* chip erase issued, sector 0 not restored */
-static uint32_t ft_t_erase;
+static uint8_t  ft_warn;            /* sector 0 overwritten, not restored yet */
+static uint8_t  ft_s0_dirty;        /* write to sector 0 issued, not restored */
 static uint32_t ft_bk_crc;          /* CRC-32 of the sector 0 backup */
 static const char *ft_note2;        /* why sector 0 was not restored */
 #endif
@@ -361,6 +362,36 @@ static void ft_reset(void)
   ft_run(1, CMD_FLASHATTACH, 0, 0, 0, 2000);
 }
 
+/* sends the one-byte flash command 'op' over the raw SPI commands and reads
+   'num' (up to 4) bytes of the answer, first byte lowest; the raw commands
+   need the flash detached, so it ends up attached in basic mode */
+static uint8_t ft_spi(uint8_t op, uint8_t num, uint32_t *val)
+{
+  uint8_t st;
+
+  if ((st = ft_run(4, CMD_MEMSET, FT_RAM_MISC, 0, 4, 1000)) ||
+      (st = ft_run(1, CMD_FLASHDETACH, 0, 0, 0, 1000)) ||
+      (st = ft_cmd(1, CMD_FLASHSPIDESEL, 0, 0, 0)) ||
+      (st = ft_cmd(3, CMD_FLASHSPITX, 1, op, 0)) ||
+      (st = ft_cmd(3, CMD_FLASHSPIRX, FT_RAM_MISC, num, 0)) ||
+      (st = ft_cmd(1, CMD_FLASHSPIDESEL, 0, 0, 0)) ||
+      (st = ft_run(1, CMD_FLASHATTACH, 0, 0, 0, 2000)))
+    return st;
+
+  *val = Gpu_Hal_Rd32(ph, FT_RAM_MISC);
+  return FT_OK;
+}
+
+/* JEDEC ID (command 0x9F): manufacturer, type, capacity */
+static uint8_t ft_jedec_id(uint32_t *jedec)
+{
+  uint32_t id = 0;
+  uint8_t st = ft_spi(0x9F, 3, &id);
+
+  *jedec = ((id & 0xFF) << 16) | (id & 0xFF00) | ((id >> 16) & 0xFF);
+  return st;
+}
+
 /******************************************************************************/
 /* random data: an xorshift32 stream per sector, seeded from ft_seed and the
    sector address, so any sector can be generated again to verify it */
@@ -417,39 +448,6 @@ static void ft_gen_ram(uint32_t ram, uint32_t flash, uint32_t num)
   ft_gen(num);
   Gpu_Hal_EndTransfer(ph);
 }
-
-#ifdef APP_FLASH_TEST_SECTOR0
-/* CMD_FLASHWRITE with the data for flash [addr, addr + num) streamed inline */
-static uint8_t ft_write_stream(uint32_t addr, uint32_t num)
-{
-  uint32_t m;
-  uint8_t st;
-
-  st = ft_cmd(3, CMD_FLASHWRITE, addr, num, 0);
-  if (st)
-    return st;
-
-  ft_gaddr = addr;
-  while (num)
-    {
-      /* the coprocessor frees space as it programs the flash */
-      st = ft_space(256, 5000);
-      if (st)
-        return st;
-
-      m = Gpu_Hal_Rd16(ph, REG_CMDB_SPACE) & 0xFFC;
-      if (m > num)
-        m = num;
-
-      ft_begin();
-      ft_gen(m);
-      ft_end();
-      num -= m;
-    }
-
-  return ft_wait(ft_tmo(CMD_FIFO_SIZE));
-}
-#endif
 
 /******************************************************************************/
 /* screen */
@@ -527,7 +525,7 @@ static uint8_t ft_show(void)
       ft_rect(0, DispHeight - FT_LH - 4, DispWidth, DispHeight);
       ft_dl(COLOR_RGB(0, 0, 0));
       ft_text(DispWidth / 2, DispHeight - FT_LH / 2 - 2, FT_F_SMALL, OPT_CENTER,
-              "Sector 0 erased - DO NOT POWER OFF", 0);
+              "Sector 0 overwritten - DO NOT POWER OFF", 0);
     }
 #endif
 
@@ -699,9 +697,9 @@ static void ft_fail(uint8_t reason, uint32_t info, uint8_t st)
   ft_recover(st);
 
 #ifdef APP_FLASH_TEST_SECTOR0
-  /* if the test stopped after the chip erase, put the flash driver back,
+  /* if the test stopped after writing to sector 0, put the flash driver back,
      from the backup in RAM_G, if that is still intact */
-  if (!ft_erased)
+  if (!ft_s0_dirty)
     ft_warn = 0;
   else if (reason != FT_E_RESTORE || st != FT_OK)
     {
@@ -802,7 +800,7 @@ static void ft_fail(uint8_t reason, uint32_t info, uint8_t st)
 
 static void ft_detect(void)
 {
-  uint32_t t, mb, id;
+  uint32_t t, mb;
 
   FT_TRY(ft_message("Flash test", "Detecting the flash..."), FT_E_DISPLAY, FT_NONE);
 
@@ -816,18 +814,7 @@ static void ft_detect(void)
       Gpu_Hal_Sleep(1);
     }
 
-  /* JEDEC ID (command 0x9F) over the raw SPI commands, which need the
-     flash detached */
-  FT_TRY(ft_run(4, CMD_MEMSET, FT_RAM_MISC, 0, 4, 1000), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_run(1, CMD_FLASHDETACH, 0, 0, 0, 1000), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_cmd(1, CMD_FLASHSPIDESEL, 0, 0, 0), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_cmd(3, CMD_FLASHSPITX, 1, 0x9F, 0), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_cmd(3, CMD_FLASHSPIRX, FT_RAM_MISC, 3, 0), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_cmd(1, CMD_FLASHSPIDESEL, 0, 0, 0), FT_E_DETECT, FT_NONE);
-  FT_TRY(ft_run(1, CMD_FLASHATTACH, 0, 0, 0, 2000), FT_E_DETECT, FT_NONE);
-
-  id = Gpu_Hal_Rd32(ph, FT_RAM_MISC);
-  ft_jedec = ((id & 0xFF) << 16) | (id & 0xFF00) | ((id >> 16) & 0xFF);
+  FT_TRY(ft_jedec_id(&ft_jedec), FT_E_DETECT, FT_NONE);
 
   if (Gpu_Hal_Rd8(ph, REG_FLASH_STATUS) != FLASH_STATUS_BASIC)
     {
@@ -1029,8 +1016,6 @@ static void ft_image_test(void)
 /******************************************************************************/
 /* 3. flash test with random data */
 
-static uint32_t ft_limit;           /* end of the tested range */
-
 /* basic mode may only reach 16 MB (3-byte addresses): beyond that, writes
    could wrap around onto sector 0, so then only the first 16 MB is tested */
 static void ft_set_limit(void)
@@ -1117,6 +1102,118 @@ static uint32_t ft_step(uint32_t addr)
   return (addr + n > ft_limit) ? ft_limit - addr : n;
 }
 
+#ifdef APP_FLASH_TEST_SECTOR0
+/* whether sector 1 still holds the data the full test wrote there */
+static uint8_t ft_s1_ok(void)
+{
+  uint32_t crc, crc2;
+
+  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_R, FT_SECTOR, FT_SECTOR, 2000), FT_E_READ, 1);
+  ft_gen_ram(FT_RAM_E, FT_SECTOR, FT_SECTOR);
+  FT_TRY(ft_crc(FT_RAM_E, FT_SECTOR, &crc), FT_E_EVE, FT_NONE);
+  FT_TRY(ft_crc(FT_RAM_R, FT_SECTOR, &crc2), FT_E_EVE, FT_NONE);
+  return crc == crc2;
+}
+
+/* sector 0, which holds the flash driver: backed up, written with random data
+   and verified, then restored; in basic mode, as the driver is gone meanwhile,
+   and only after the rest of the chip has passed */
+static void ft_boot_test(void)
+{
+  uint32_t crc, crc2;
+
+  FT_TRY(ft_message("Flash test", "Testing sector 0 (flash driver)..."),
+         FT_E_DISPLAY, FT_NONE);
+
+  /* back to basic mode: reading the JEDEC ID detaches and attaches it */
+  FT_TRY(ft_jedec_id(&crc), FT_E_FAST, FT_NONE);
+  if (Gpu_Hal_Rd8(ph, REG_FLASH_STATUS) != FLASH_STATUS_BASIC)
+    {
+      ft_note = "the flash does not attach again";
+      ft_fail(FT_E_FAST, FT_NONE, FT_OK);
+    }
+
+  /* the flash driver may leave the chip in a mode (such as QPI or 4-byte
+     addresses) in which it no longer understands the plain SPI commands that
+     basic mode sends: the JEDEC ID has to match, and sector 1 has to read
+     back as full-speed mode wrote it, before sector 0 is touched */
+  if (crc != ft_jedec)
+    {
+      ft_note = "after full-speed mode the flash answers JEDEC ID %06X";
+      ft_note_val = crc;
+      ft_fail(FT_E_FAST, FT_NONE, FT_OK);
+    }
+  if (!ft_s1_ok())
+    {
+      ft_note = "basic mode reads sector 1 differently: sector 0 left alone";
+      ft_fail(FT_E_FAST, FT_NONE, FT_OK);
+    }
+
+  /* back up sector 0, read twice to be sure of it */
+  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_BK, 0, FT_SECTOR, 2000), FT_E_READ, 0);
+  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_BK2, 0, FT_SECTOR, 2000), FT_E_READ, 0);
+  FT_TRY(ft_crc(FT_RAM_BK, FT_SECTOR, &ft_bk_crc), FT_E_EVE, FT_NONE);
+  FT_TRY(ft_crc(FT_RAM_BK2, FT_SECTOR, &crc), FT_E_EVE, FT_NONE);
+  if (crc != ft_bk_crc)
+    {
+      ft_note = "sector 0 reads back differently twice";
+      ft_fail(FT_E_READ, 0, FT_OK);
+    }
+
+  /* write random data and read it back (shown with the warning from now on) */
+  ft_warn = 1;
+  FT_TRY(ft_message("Flash test", "Testing sector 0 (flash driver)..."),
+         FT_E_DISPLAY, FT_NONE);
+  ft_s0_dirty = 1;
+  ft_gen_ram(FT_RAM_S, 0, FT_SECTOR);
+  FT_TRY(ft_run(4, CMD_FLASHUPDATE, 0, FT_RAM_S, FT_SECTOR, ft_tmo(FT_SECTOR)),
+         FT_E_WRITE, 0);
+  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_R, 0, FT_SECTOR, 2000), FT_E_READ, 0);
+  FT_TRY(ft_crc(FT_RAM_S, FT_SECTOR, &crc), FT_E_EVE, FT_NONE);
+  FT_TRY(ft_crc(FT_RAM_R, FT_SECTOR, &crc2), FT_E_EVE, FT_NONE);
+  if (crc != crc2)
+    {
+      ft_bad = 1;
+      ft_fail(FT_E_VERIFY, 0, FT_OK);
+    }
+
+  /* the write must not have landed on sector 1 as well */
+  if (!ft_s1_ok())
+    {
+      ft_bad = 1;
+      ft_note = "changed by the write to sector 0";
+      ft_fail(FT_E_VERIFY, 1, FT_OK);
+    }
+
+  /* restore it */
+  FT_TRY(ft_message("Flash test", "Restoring sector 0..."), FT_E_DISPLAY, FT_NONE);
+  FT_TRY(ft_run(4, CMD_FLASHUPDATE, 0, FT_RAM_BK, FT_SECTOR, ft_tmo(FT_SECTOR)), FT_E_RESTORE, 0);
+  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_R, 0, FT_SECTOR, 2000), FT_E_RESTORE, 0);
+  FT_TRY(ft_crc(FT_RAM_R, FT_SECTOR, &crc), FT_E_RESTORE, 0);
+  if (crc != ft_bk_crc)
+    {
+      ft_note = "sector 0 reads back different from its backup";
+      ft_fail(FT_E_RESTORE, 0, FT_OK);
+    }
+  ft_warn = 0;
+  ft_s0_dirty = 0;
+
+  /* if the flash driver worked before, it has to work again */
+  if (ft_full)
+    {
+      FT_TRY(ft_run(2, CMD_FLASHFAST, 0, 0, 0, 5000), FT_E_RESTORE, FT_NONE);
+      if (ft_result() != 0)
+        {
+          ft_note = "the flash driver no longer starts: error 0x%X";
+          ft_note_val = ft_result();
+          ft_fail(FT_E_RESTORE, FT_NONE, FT_OK);
+        }
+    }
+}
+#endif
+
+/* every sector but sector 0, in full-speed mode if the driver allows it;
+   FULL_AND_BOOT then tests sector 0 as well */
 static void ft_full_test(void)
 {
   uint32_t start = FT_SECTOR, addr, n, t0, i;
@@ -1126,72 +1223,8 @@ static void ft_full_test(void)
   ft_drawn = 0;
   ft_limit = ft_size;
   ft_progress("Preparing", 0, ft_limit, ft_now());
-
-#ifdef APP_FLASH_TEST_SECTOR0
-  /* back to basic mode, as the chip erase removes the flash driver */
-  FT_TRY(ft_run(1, CMD_FLASHDETACH, 0, 0, 0, 1000), FT_E_FAST, FT_NONE);
-  FT_TRY(ft_run(1, CMD_FLASHATTACH, 0, 0, 0, 2000), FT_E_FAST, FT_NONE);
-  if (Gpu_Hal_Rd8(ph, REG_FLASH_STATUS) != FLASH_STATUS_BASIC)
-    {
-      ft_note = "the flash does not attach again";
-      ft_fail(FT_E_FAST, FT_NONE, FT_OK);
-    }
-#endif
-
   ft_set_limit();
 
-#ifdef APP_FLASH_TEST_SECTOR0
-  /* back up sector 0, read twice to be sure of it */
-  start = 0;
-  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_BK, 0, FT_SECTOR, 2000), FT_E_READ, 0);
-  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_BK2, 0, FT_SECTOR, 2000), FT_E_READ, 0);
-  FT_TRY(ft_crc(FT_RAM_BK, FT_SECTOR, &ft_bk_crc), FT_E_EVE, FT_NONE);
-  FT_TRY(ft_crc(FT_RAM_BK2, FT_SECTOR, &crc_r[0]), FT_E_EVE, FT_NONE);
-  if (crc_r[0] != ft_bk_crc)
-    {
-      ft_note = "sector 0 reads back differently twice";
-      ft_fail(FT_E_READ, 0, FT_OK);
-    }
-
-  /* erase the whole chip */
-  ft_warn = 1;
-  FT_TRY(ft_message("Flash test", "Erasing the whole chip (takes minutes)..."),
-         FT_E_DISPLAY, FT_NONE);
-  ft_erased = 1;
-  t0 = ft_now();
-  FT_TRY(ft_run(1, CMD_FLASHERASE, 0, 0, 0, 60000 + (ft_size >> 20) * 30000),
-         FT_E_ERASE, FT_NONE);
-  ft_t_erase = ft_now() - t0;
-
-  /* check that it is blank */
-  FT_TRY(ft_run(4, CMD_MEMSET, FT_RAM_FF, 0xFF, FT_SECTOR, 1000), FT_E_EVE, FT_NONE);
-  FT_TRY(ft_crc(FT_RAM_FF, FT_SECTOR, &crc_e[0]), FT_E_EVE, FT_NONE);
-  t0 = ft_now();
-  for (addr = 0; addr < ft_limit; addr += n)
-    {
-      ft_progress("Checking that the chip is blank", addr, ft_limit, t0);
-      n = ft_step(addr);
-      count = n / FT_SECTOR;
-      FT_TRY_AT(ft_run(4, CMD_FLASHREAD, FT_RAM_R, addr, n, 5000), FT_E_READ, addr, n);
-      FT_TRY(ft_crcs(FT_RAM_R, count, crc_r), FT_E_EVE, FT_NONE);
-      for (i = 0; i < count; i++)
-        if (crc_r[i] != crc_e[0])
-          {
-            ft_note = "the sector is not blank after the chip erase";
-            ft_fail(FT_E_ERASE, addr / FT_SECTOR + i, FT_OK);
-          }
-    }
-
-  /* fill it, streaming the data through the command FIFO */
-  t0 = ft_now();
-  for (addr = 0; addr < ft_limit; addr += n)
-    {
-      ft_progress("Writing random data", addr, ft_limit, t0);
-      n = ft_step(addr);
-      FT_TRY_AT(ft_write_stream(addr, n), FT_E_WRITE, addr, n);
-    }
-  ft_t_write = ft_now() - t0;
-#else
   /* fill everything but sector 0; CMD_FLASHUPDATE erases sector by sector */
   t0 = ft_now();
   for (addr = start; addr < ft_limit; addr += n)
@@ -1203,7 +1236,6 @@ static void ft_full_test(void)
                 FT_E_WRITE, addr, n);
     }
   ft_t_write = ft_now() - t0;
-#endif
 
   /* verify every sector, only now that the whole chip is written, so that a
      write that lands on the wrong address shows up as well */
@@ -1231,30 +1263,7 @@ static void ft_full_test(void)
     ft_fail(FT_E_VERIFY, ft_bad_first, FT_OK);
 
 #ifdef APP_FLASH_TEST_SECTOR0
-  /* restore sector 0 */
-  FT_TRY(ft_message("Flash test", "Restoring sector 0..."), FT_E_DISPLAY, FT_NONE);
-  FT_TRY(ft_run(4, CMD_FLASHUPDATE, 0, FT_RAM_BK, FT_SECTOR, ft_tmo(FT_SECTOR)), FT_E_RESTORE, 0);
-  FT_TRY(ft_run(4, CMD_FLASHREAD, FT_RAM_R, 0, FT_SECTOR, 2000), FT_E_RESTORE, 0);
-  FT_TRY(ft_crc(FT_RAM_R, FT_SECTOR, &crc_r[0]), FT_E_RESTORE, 0);
-  if (crc_r[0] != ft_bk_crc)
-    {
-      ft_note = "sector 0 reads back different from its backup";
-      ft_fail(FT_E_RESTORE, 0, FT_OK);
-    }
-  ft_warn = 0;
-  ft_erased = 0;
-
-  /* if the flash driver worked before, it has to work again */
-  if (ft_full)
-    {
-      FT_TRY(ft_run(2, CMD_FLASHFAST, 0, 0, 0, 5000), FT_E_RESTORE, FT_NONE);
-      if (ft_result() != 0)
-        {
-          ft_note = "the flash driver no longer starts: error 0x%X";
-          ft_note_val = ft_result();
-          ft_fail(FT_E_RESTORE, FT_NONE, FT_OK);
-        }
-    }
+  ft_boot_test();
 #endif
 }
 
@@ -1289,8 +1298,6 @@ void App_Flash_Test(Gpu_Hal_Context_t *phost)
   /* summary */
 #if defined(APP_FLASH_TEST_RANDOM)
   tested = ft_groups() * FT_SECTOR;
-#elif defined(APP_FLASH_TEST_SECTOR0)
-  tested = ft_limit;
 #else
   tested = ft_limit - FT_SECTOR;
 #endif
@@ -1308,7 +1315,7 @@ void App_Flash_Test(Gpu_Hal_Context_t *phost)
   ft_text(FT_X + FT_X, y, FT_F_SMALL, 0, ft_fast_text(ft_fast_result), 0);
   y += FT_LH;
 #ifdef APP_FLASH_TEST_SECTOR0
-  ft_text(FT_X, y, FT_F_SMALL, 0, "Chip erase: %u s, blank check passed", 1, ft_t_erase / 1000);
+  ft_text(FT_X, y, FT_F_SMALL, 0, "Sector 0 (flash driver): written, verified, restored", 0);
   y += FT_LH;
 #endif
   ft_text(FT_X, y, FT_F_SMALL, 0, "Write: %u KB, %u s, %u KB/s", 3,
