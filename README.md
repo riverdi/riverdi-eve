@@ -171,9 +171,11 @@ Built with `FLASH_TEST=<level>`, the firmware tests the SPI flash attached to th
    |---|---|---|
    | `RANDOM` | 5%: one picked at random in every 20, spread over the whole chip; a quick check (well under a minute on a 16 MB chip) | left alone |
    | `FULL` | all of them; several minutes on a 32 MB chip | left alone |
-   | `FULL_AND_BOOT` | all of them, after erasing and blank-checking the whole chip | backed up, tested and restored (also after a failure, if its backup in RAM_G survived); while it is erased the display warns not to power off |
+   | `FULL_AND_BOOT` | all of them, as `FULL`, then sector 0 | afterwards, in basic mode: backed up, written, verified and restored, and the flash driver has to start again (also restored after a failure, if its backup in RAM_G survived); while it is overwritten the display warns not to power off |
 
-   Without full-speed mode (and always with `FULL_AND_BOOT`), only the first 16 MB of a larger chip is tested, because basic mode may not reach past 16 MB; the summary says so.
+   Without full-speed mode, only the first 16 MB of a larger chip is tested, because basic mode may not reach past 16 MB; the summary says so.
+
+   Every level writes sector by sector with `CMD_FLASHUPDATE`. None uses `CMD_FLASHERASE`, as some chips, such as Micron's MT25QL512, ignore the chip erase command it sends.
 
 When everything passes, a summary is shown for 5 seconds before the demo starts. Any failure stops on a red *FAILURE* screen with the reason, for example *Failed flash integrity test at sector #n*, until reset.
 
